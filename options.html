@@ -12,7 +12,7 @@
 			<img src="icon.svg" alt="" width="40" height="40">
 			<div>
 				<h1>Sound Adjuster settings</h1>
-				<p>Choose optional defaults and manage sites where processing stays off.</p>
+				<p>Set audio defaults, review remembered sites and manage exceptions.</p>
 			</div>
 		</header>
 
@@ -50,6 +50,19 @@
 			</div>
 		</section>
 
+		<section class="settings-card remembered-card" data-audio-data aria-labelledby="remembered-title">
+			<div class="card-header">
+				<div>
+					<h2 id="remembered-title">Remembered sites</h2>
+					<p>Expand a site to edit or delete its saved audio settings.</p>
+				</div>
+				<input type="search" class="site-search" placeholder="Search sites" aria-label="Search remembered sites" autocomplete="off" hidden>
+			</div>
+			<p class="remembered-status" role="status">Loading sites…</p>
+			<div class="remembered-list"></div>
+			<p class="site-feedback" role="status"></p>
+		</section>
+
 		<section class="settings-card" aria-labelledby="appearance-title">
 			<div class="card-header">
 				<div>
@@ -69,11 +82,12 @@
 			<div class="card-header">
 				<div>
 					<h2 id="shortcuts-title">Keyboard shortcuts</h2>
-					<p>Control the active tab without opening the popup. Firefox lets you change these combinations.</p>
+					<p>Power affects all tabs and restores your audio settings when turned back on. Other shortcuts affect the active tab.</p>
 				</div>
 				<button type="button" class="edit-shortcuts">Edit shortcuts</button>
 			</div>
 			<ul class="shortcut-list">
+				<li data-command="toggle-power"><span>Toggle power (all tabs)</span><kbd>Not set</kbd></li>
 				<li data-command="increase-gain"><span>Increase gain</span><kbd>Alt+Up</kbd></li>
 				<li data-command="decrease-gain"><span>Decrease gain</span><kbd>Alt+Down</kbd></li>
 				<li data-command="reset-audio"><span>Reset audio</span><kbd>Alt+Shift+0</kbd></li>
@@ -106,6 +120,29 @@
 			<p class="audio-data-status" role="status" aria-live="polite"></p>
 		</section>
 	</main>
+	<dialog class="site-dialog" aria-labelledby="site-dialog-title">
+		<form class="site-form">
+			<h2 id="site-dialog-title"></h2>
+			<p class="site-description"></p>
+			<fieldset class="site-fields">
+				<div class="site-controls">
+					<label>Gain (×)<input name="gain" type="number" min="0" max="5" step="any" required></label>
+					<label>Pan (−1 to 1)<input name="pan" type="number" min="-1" max="1" step="any" required></label>
+					<label>Equalizer<select name="preset"></select></label>
+				</div>
+				<div class="site-channels">
+					<label><input name="mono" type="checkbox"> Mono</label>
+					<label><input name="flip" type="checkbox"> Flip L/R</label>
+				</div>
+				<div class="site-eq" role="group" aria-label="Equalizer bands in decibels"></div>
+			</fieldset>
+			<p class="site-error" role="alert"></p>
+			<div class="site-actions">
+				<button type="button" class="cancel-site">Cancel</button>
+				<button type="submit" class="confirm-site">Save</button>
+			</div>
+		</form>
+	</dialog>
 	<script src="popup-state.js"></script>
 	<script src="options.js"></script>
 </body>

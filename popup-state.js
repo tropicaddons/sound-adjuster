@@ -125,6 +125,18 @@
 		return presetName;
 	}
 
+	// Mono plays the same mix on both sides, so Pan cannot move it. Keep the
+	// saved value and restore the control when Mono is turned off.
+	function updatePanAvailability(container) {
+		const mono = container.querySelector('.element-mono')?.checked === true;
+		for (const selector of ['.element-pan', '.element-pan-num']) {
+			const control = container.querySelector(selector);
+			if (control) control.disabled = mono;
+		}
+		const note = container.querySelector('.pan-note');
+		if (note) note.hidden = !mono;
+	}
+
 	function applySettingsToControls(container, settings, presets) {
 		const normalized = normalizeSettings(settings);
 		const gain = container.querySelector('.element-gain');
@@ -145,6 +157,7 @@
 		if (pan) pan.value = String(normalized.pan);
 		if (panNumber) panNumber.value = String(normalized.pan);
 		if (mono) mono.checked = normalized.mono;
+		updatePanAvailability(container);
 		if (flip) flip.checked = normalized.flip;
 
 		for (const controlInfo of EQ_CONTROLS) {
@@ -215,6 +228,7 @@
 		restoreEqualizerExpanded,
 		setEqualizerExpanded,
 		stepSettingValue,
+		updatePanAvailability,
 		updatePresetButtons
 	};
 

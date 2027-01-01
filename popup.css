@@ -722,6 +722,13 @@ input:disabled {
 	font-weight: 500;
 }
 
+/* The note takes the slider's place, so the row never changes size. */
+.pan-control > .element-pan,
+.pan-control > .pan-note { grid-area: 1 / 2; }
+.pan-control > .element-pan-num { grid-area: 1 / 3; }
+.pan-control > .element-pan:disabled { visibility: hidden; }
+.pan-control > .element-pan-num:disabled { opacity: 0.45; }
+
 input[type="range"] {
 	min-width: 0;
 	height: 4px;

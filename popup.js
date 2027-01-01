@@ -134,6 +134,7 @@ const {
 	readSettingsFromControls,
 	restoreEqualizerExpanded,
 	setEqualizerExpanded,
+	updatePanAvailability,
 	updatePresetButtons
 } = globalThis.SoundAdjusterPopupState;
 
@@ -242,7 +243,7 @@ powerToggle.addEventListener('click', async () => {
 		// Finish the current input/Remember writes before suspending processing.
 		await audioSettingsQueue;
 		await profileOperationQueue;
-		acceptPowerStatus(await sendUiMessage({ action: 'setPowerState', tabId: activeTab.id, enabled: !powerStatus.enabled }));
+		acceptPowerStatus(await sendUiMessage({ action: 'togglePower', tabId: activeTab.id }));
 		showPowerSyncStatus(powerStatus);
 		renderFrameResults(await scanMedia());
 	} catch (error) {
@@ -1269,6 +1270,7 @@ function renderFrameResults(frameResults) {
 			}
 			pan.addEventListener('input', _ => applyPan(pan.value));
 			bindWheelAdjustment(node.querySelector('.pan-control'), 'pan', () => pan.value, nextValue => {
+				if (pan.disabled) return;
 				applyPan(nextValue);
 				renderNamedProfiles();
 				persistCurrentProfile();
@@ -1283,6 +1285,7 @@ function renderFrameResults(frameResults) {
 
 			const mono = node.querySelector('.element-mono');
 			mono.addEventListener('change', _ => {
+				updatePanAvailability(node);
 				applySettingsToAllMedia({ mono: mono.checked }).catch(() => {});
 			});
 

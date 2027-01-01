@@ -17,7 +17,10 @@ globalThis.addEventListener('storage', event => {
 	if (event.key === 'soundAdjusterTheme') applyPreferredTheme();
 });
 document.addEventListener('visibilitychange', () => {
-	if (!document.hidden) applyPreferredTheme();
+	if (!document.hidden) {
+		applyPreferredTheme();
+		loadShortcutLabels();
+	}
 });
 
 const exceptionsList = document.querySelector('.exceptions-list');
@@ -50,6 +53,7 @@ async function sendOptionsMessage(action, details = {}) {
 		throw new Error('Saved audio data is unavailable in private windows');
 	}
 	const result = await browser.runtime.sendMessage({ action, ...details, incognito: optionsIncognito });
+	if (result?.conflict) throw new Error('site-conflict');
 	if (!result || typeof result !== 'object' || result.success === false) throw new Error(result?.error || 'Request was rejected');
 	return result;
 }
@@ -214,6 +218,186 @@ function setStatus(text, state = 'idle') {
 	statusText.dataset.state = state;
 }
 
+const siteSearch = document.querySelector('.site-search');
+const rememberedList = document.querySelector('.remembered-list');
+const rememberedStatus = document.querySelector('.remembered-status');
+let rememberedRequest = 0;
+
+const siteDialog = document.querySelector('.site-dialog');
+const siteForm = siteDialog.querySelector('form');
+const siteFields = siteForm.querySelector('fieldset');
+const siteFeedback = document.querySelector('.site-feedback');
+const siteError = siteForm.querySelector('.site-error');
+const siteConfirm = siteForm.querySelector('.confirm-site');
+const siteCancel = siteForm.querySelector('.cancel-site');
+const siteControls = siteForm.elements;
+const siteBands = { eqBass: '250 Hz', eqLowMid: '500 Hz', eqMid: '2 kHz', eqHighMid: '6 kHz', eqTreble: '8 kHz' };
+let editingSite = null;
+
+siteControls.preset.append(...Array.from(defaultPreset.options, option => option.cloneNode(true)));
+for (const [key, label] of Object.entries(siteBands)) {
+	const field = document.createElement('label');
+	const number = document.createElement('input');
+	Object.assign(number, { name: key, type: 'number', min: -20, max: 20, step: 'any', required: true });
+	number.setAttribute('aria-label', `${label} (dB)`);
+	field.append(label, number);
+	siteForm.querySelector('.site-eq').append(field);
+}
+
+function readSiteForm() {
+	const settings = { gain: siteControls.gain.valueAsNumber, pan: siteControls.pan.valueAsNumber,
+		mono: siteControls.mono.checked, flip: siteControls.flip.checked };
+	for (const key of Object.keys(siteBands)) settings[key] = siteControls[key].valueAsNumber;
+	return settings;
+}
+
+siteControls.preset.addEventListener('change', () => {
+	const preset = equalizerPresets[siteControls.preset.value];
+	if (preset) for (const [key, value] of Object.entries(preset)) siteControls[key].value = value;
+});
+siteForm.querySelector('.site-eq').addEventListener('input', () => {
+	siteControls.preset.value = matchingPreset(readSiteForm());
+});
+
+function openSiteDialog(profile, deleting) {
+	editingSite = { profile, deleting };
+	siteFeedback.textContent = '';
+	siteError.textContent = '';
+	siteDialog.classList.toggle('deleting', deleting);
+	siteForm.querySelector('h2').textContent = deleting ? `Delete settings for ${profile.siteKey}?` : `Edit ${profile.siteKey}`;
+	siteForm.querySelector('.site-description').textContent = deleting
+		? 'This turns off Remember for this site. Audio in open tabs stays unchanged until reload.'
+		: 'Saving updates open tabs where Sound Adjuster is enabled. EQ values are in dB.';
+	siteFields.hidden = siteFields.disabled = deleting;
+	siteConfirm.textContent = deleting ? 'Delete' : 'Save';
+	siteConfirm.disabled = false;
+	if (!deleting) {
+		const { settings } = profile;
+		for (const key of ['gain', 'pan', ...Object.keys(siteBands)]) siteControls[key].value = settings[key];
+		for (const key of ['mono', 'flip']) siteControls[key].checked = settings[key];
+		siteControls.preset.value = matchingPreset(settings);
+	}
+	siteDialog.showModal();
+	(deleting ? siteCancel : siteControls.gain).focus();
+}
+
+siteCancel.addEventListener('click', () => siteDialog.close());
+siteDialog.addEventListener('cancel', event => { if (siteCancel.disabled) event.preventDefault(); });
+siteForm.addEventListener('submit', async event => {
+	event.preventDefault();
+	if (!editingSite || siteConfirm.disabled) return;
+	const { profile: { siteKey, updatedAt }, deleting } = editingSite;
+	siteCancel.disabled = siteConfirm.disabled = true;
+	siteError.textContent = '';
+	let conflict = false;
+	try {
+		const result = await sendOptionsMessage(deleting ? 'deleteSiteProfile' : 'editSiteProfile', {
+			siteKey, updatedAt, ...(!deleting && { settings: readSiteForm() })
+		});
+		siteDialog.close();
+		await loadRememberedSites();
+		siteFeedback.textContent = deleting ? `Deleted saved settings for ${siteKey}.`
+			: result.reload ? `Saved ${siteKey}. Reload any tabs that didn’t update.`
+			: result.paused ? `Saved ${siteKey}. Processing is off in some or all tabs.`
+			: result.appliedTabs ? `Saved ${siteKey} and updated open tabs.` : `Saved ${siteKey}.`;
+	} catch (error) {
+		conflict = error.message === 'site-conflict';
+		siteError.textContent = conflict ? 'This entry changed or was removed. Cancel and reopen it to review the latest settings.'
+			: 'Couldn’t update this site. Try again.';
+		if (conflict) await loadRememberedSites();
+	} finally {
+		siteCancel.disabled = false;
+		siteConfirm.disabled = conflict;
+	}
+});
+
+function siteRow(profile) {
+	const { siteKey, settings } = profile;
+	const row = document.createElement('details');
+	row.dataset.site = siteKey;
+	const summary = document.createElement('summary');
+	const name = document.createElement('strong');
+	name.textContent = siteKey;
+	const preset = defaultPreset.querySelector(`option[value="${matchingPreset(settings)}"]`);
+	const eq = document.createElement('span');
+	eq.textContent = preset.textContent;
+	const gain = document.createElement('b');
+	gain.textContent = `${settings.gain.toFixed(2)}×`;
+	summary.append(name, eq, gain);
+
+	const pan = settings.pan === 0 ? 'Center'
+		: `${Math.round(Math.abs(settings.pan) * 100)}% ${settings.pan < 0 ? 'left' : 'right'}`;
+	const channels = document.createElement('p');
+	channels.textContent = `Pan: ${pan} · Mono: ${settings.mono ? 'On' : 'Off'} · Flip L/R: ${settings.flip ? 'On' : 'Off'}`;
+	const bands = document.createElement('dl');
+	for (const [key, label] of Object.entries(siteBands)) {
+		const value = settings[key];
+		const band = document.createElement('div');
+		const frequency = document.createElement('dt');
+		const level = document.createElement('dd');
+		frequency.textContent = label;
+		level.textContent = `${value > 0 ? '+' : ''}${value} dB`;
+		band.append(frequency, level);
+		bands.append(band);
+	}
+	const actions = document.createElement('div');
+	actions.className = 'site-actions';
+	for (const action of ['Edit', 'Delete']) {
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.textContent = action;
+		button.setAttribute('aria-label', `${action} ${siteKey}`);
+		button.addEventListener('click', () => openSiteDialog(profile, action === 'Delete'));
+		actions.append(button);
+	}
+	row.append(summary, channels, bands, actions);
+	return row;
+}
+
+function filterRememberedSites() {
+	const query = siteSearch.value.trim().toLowerCase();
+	let count = 0;
+	for (const row of rememberedList.children) {
+		row.hidden = !row.dataset.site.includes(query);
+		if (!row.hidden) count++;
+	}
+	const total = rememberedList.childElementCount;
+	rememberedStatus.textContent = !total ? 'No sites saved yet. Turn on Remember in the popup to save a site.'
+		: !count ? 'No matching sites.'
+		: query ? `${count} of ${total} sites` : `${total} saved ${total === 1 ? 'site' : 'sites'}`;
+}
+
+async function loadRememberedSites() {
+	if (audioDataUnavailable) {
+		rememberedStatus.textContent = 'Saved sites are unavailable in private windows.';
+		return;
+	}
+	const request = ++rememberedRequest;
+	try {
+		const { profiles } = await sendOptionsMessage('listSiteProfiles');
+		if (request !== rememberedRequest) return;
+		const expanded = new Set(Array.from(rememberedList.querySelectorAll('details[open]'), row => row.dataset.site));
+		const focused = document.activeElement?.closest('.remembered-list details')?.dataset.site;
+		const rows = profiles.map(profile => {
+			const row = siteRow(profile);
+			row.open = expanded.has(profile.siteKey);
+			return row;
+		});
+		rememberedList.replaceChildren(...rows);
+		siteSearch.hidden = rows.length === 0;
+		if (!rows.length) siteSearch.value = '';
+		filterRememberedSites();
+		if (focused) rows.find(row => row.dataset.site === focused)?.querySelector('summary').focus({ preventScroll: true });
+	} catch {
+		if (request !== rememberedRequest) return;
+		rememberedList.replaceChildren();
+		siteSearch.hidden = true;
+		rememberedStatus.textContent = 'Couldn’t load saved sites. Reload settings to try again.';
+	}
+}
+
+siteSearch.addEventListener('input', filterRememberedSites);
+
 async function loadExceptions() {
 	if (audioDataUnavailable) {
 		renderExceptions([]);
@@ -334,7 +518,7 @@ clearAudioDataButton.addEventListener('click', async () => {
 	clearAudioDataButton.disabled = true;
 	try {
 		await sendOptionsMessage('clearAudioData');
-		await Promise.all([loadGlobalSettings(), loadExceptions()]);
+		await Promise.all([loadGlobalSettings(), loadExceptions(), loadRememberedSites()]);
 		audioDataStatus.textContent = 'Saved audio data cleared. Reload open tabs to use the original audio settings.';
 	} catch (error) {
 		audioDataStatus.textContent = 'Couldn’t clear saved audio data.';
@@ -361,11 +545,13 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 
 browser.runtime.onMessage.addListener((message, sender) => {
 	if (sender.id !== browser.runtime.id || sender.tab || message?.action !== 'audioDataChanged') return undefined;
+	loadRememberedSites();
 	loadExceptions();
 	loadGlobalSettings(true);
 	return undefined;
 });
 
+loadRememberedSites();
 loadExceptions();
 loadGlobalSettings();
 loadShortcutLabels();

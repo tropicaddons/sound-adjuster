@@ -40,7 +40,7 @@ Open the popup's **…** menu and choose **Settings and exceptions** to manage g
 - **Profiles** lets you save and switch between up to 12 named setups per site. Use **Save current…** to save a setup and **Manage profiles** to remove one. Switching profiles is temporary unless **Remember** is on.
 - **Default audio settings** sets the starting sound for supported sites without a remembered profile. The **Enabled** switch saves the displayed values immediately. Use **Save defaults** when editing the controls afterward.
 - **Reset** restores your enabled global defaults, including each EQ band. With defaults off or in a private window, it restores 1× gain, centered balance, Flat EQ, with mono and channel flip off. When **Remember** is on, Reset also updates the site's saved settings.
-- **Power** turns sound adjustments on or off across tabs. Sound Adjuster starts on, and your last choice persists across browser restarts. While power is off, your settings stay saved and Reset and audio shortcuts are inactive.
+- **Power** turns sound adjustments on or off across tabs. Sound Adjuster starts on, and your last choice persists across browser restarts. While power is off, your settings stay saved and only the Power shortcut remains active.
 - **Disable on this site** turns off adjustments in regular open tabs for the current site. Manage disabled sites from **Settings and exceptions**.
 
 Under **Appearance**, you can hide the power or support button. The settings page follows the light or dark theme selected in the popup.
@@ -53,8 +53,11 @@ Under **Appearance**, you can hide the power or support button. The settings pag
 | Decrease gain | `Alt+Down` |
 | Reset audio | `Alt+Shift+0` |
 | Toggle mono | `Alt+Shift+M` |
+| Toggle power for all Firefox tabs | Not set |
 
 Open **Settings and exceptions → Keyboard shortcuts** to see your assigned keys. Choose **Edit shortcuts** to change them in your browser.
+
+In Firefox, assign a key combination to **Turn Sound Adjuster on or off for all tabs**. It works even on a tab without media. Turning Power back on restores your previous audio settings and respects disabled sites.
 
 ## Playback compatibility
 

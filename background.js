@@ -1,10 +1,14 @@
 'use strict';
 
 const {
+	changeExistingSite,
 	clearAllAudioData,
+	getEditRevision,
 	getSiteProfile,
+	listSiteProfiles,
 	removeSiteProfile,
-	saveSiteProfile
+	saveSiteProfile,
+	updateRememberedSite
 } = globalThis.SoundAdjusterSiteProfiles;
 const {
 	addSiteException,
@@ -59,7 +63,10 @@ function currentPopupAudioEpoch(epoch, tabId) {
 }
 
 function invalidateSiteAudio(url, incognito) {
-	const siteKey = normalizeSiteKey(url);
+	invalidateSiteKey(normalizeSiteKey(url), incognito);
+}
+
+function invalidateSiteKey(siteKey, incognito) {
 	for (const queue of popupAudioQueues.values()) {
 		for (const epoch of queue.epochs) {
 			if (epoch.siteKey === siteKey && epoch.incognito === incognito) epoch.cancelled = true;
@@ -101,6 +108,7 @@ async function applyPopupAudio(message, context, storageArea, epoch) {
 	if (!currentPopupAudioEpoch(epoch, context.tab.id) || !(await getPowerState()).enabled) return { success: false };
 	const access = await effectiveSiteStatus(storageArea, context.tab.id, context.url, context.incognito);
 	if (access.disabled) return { success: false };
+	const editRevision = getEditRevision(normalizeSiteKey(context.url));
 	const profile = await getSiteProfile(storageArea, context.url, context.incognito);
 	const deliver = async () => {
 		const live = await browser.webNavigation.getAllFrames({ tabId: context.tab.id });
@@ -140,8 +148,10 @@ async function applyPopupAudio(message, context, storageArea, epoch) {
 		// request received afterwards is ordered after this write, and wins.
 		if (currentPopupAudioEpoch(epoch, context.tab.id)) {
 			try {
-				await saveSiteProfile(storageArea, context.url, applied.settings, context.incognito);
-				await notifyAudioDataChanged();
+				const saved = await updateRememberedSite(storageArea, profile.siteKey,
+					editRevision, applied.settings, context.incognito);
+				if (saved.success) await notifyAudioDataChanged();
+				else rememberError = true;
 			} catch (error) {
 				rememberError = true;
 				console.warn('Unable to save the applied site settings:', error);
@@ -187,11 +197,20 @@ async function getPowerState() {
 	return { ...powerState };
 }
 
-function setPowerState(enabled) {
+// Reserve the position before asynchronous popup validation. Read the previous
+// value inside the queue so two rapid toggles always observe successive states.
+function queuePowerChange(message, sender) {
 	const operation = powerChangeQueue.then(async () => {
-		await powerStateReady;
+		if (sender) {
+			const tab = await browser.tabs.get(message.tabId).catch(() => null);
+			if (!tab || tab.id !== message.tabId || ('tabUrl' in message && tab.url !== message.tabUrl)) return invalidRequest();
+		}
+		const current = await getPowerState();
+		if (!current.eligible) return { success: false, ...current };
+		const enabled = message.action === 'togglePower' ? !current.enabled : message.enabled;
 		const storageArea = await audioStorageReady;
 		if (!storageArea) return { success: false, ...powerState };
+		popupAudioEpoch += 1;
 		const revision = powerState.revision + 1;
 		await globalThis.SoundAdjusterStorageWrites.enqueueStorageWrite(storageArea, () => (
 			storageArea.set({ [POWER_STATE_KEY]: { version: 1, enabled, revision } })
@@ -256,6 +275,7 @@ async function updateBadge(tabId, settings, disabled = false) {
 async function applyCommandToTab(command, tab, targetFrameIds = null) {
 	await powerChangeQueue;
 	if (!(await getPowerState()).enabled) return { success: false, disabled: true };
+	const epoch = popupAudioEpoch;
 	const storageArea = await audioStorageReady;
 	if (!storageArea) return { success: false };
 	if (!validId(tab?.id)) return { success: false };
@@ -269,6 +289,8 @@ async function applyCommandToTab(command, tab, targetFrameIds = null) {
 	const frames = (await browser.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => []))
 		.filter(frame => validId(frame.frameId)).slice(0, 64);
 	const targetFrames = targetFrameIds ? frames.filter(frame => targetFrameIds.includes(frame.frameId)) : frames;
+	if (epoch !== popupAudioEpoch) return { success: false };
+	const editRevision = getEditRevision(normalizeSiteKey(tab.url));
 	const results = await Promise.all(targetFrames.map(frame => (
 		browser.tabs.sendMessage(tab.id, {
 			action: 'applyShortcut',
@@ -283,7 +305,7 @@ async function applyCommandToTab(command, tab, targetFrameIds = null) {
 	}
 	// A navigation while frames were responding must not save old audio state for the new page.
 	const currentTab = await browser.tabs.get(tab.id).catch(() => null);
-	if (!currentTab || currentTab.url !== tab.url || (currentTab.incognito === true) !== (tab.incognito === true)) {
+	if (epoch !== popupAudioEpoch || !currentTab || currentTab.url !== tab.url || (currentTab.incognito === true) !== (tab.incognito === true)) {
 		return { success: false };
 	}
 	if (result) {
@@ -300,14 +322,10 @@ async function applyCommandToTab(command, tab, targetFrameIds = null) {
 			tab.url,
 			tab.incognito === true
 		);
-		if (profileStatus?.remembered) {
-			await saveSiteProfile(
-				storageArea,
-				tab.url,
-				result.settings,
-				tab.incognito === true
-			);
-			await notifyAudioDataChanged();
+		if (epoch === popupAudioEpoch && profileStatus?.remembered) {
+			const saved = await updateRememberedSite(storageArea, profileStatus.siteKey,
+				editRevision, result.settings, tab.incognito === true);
+			if (saved.success) await notifyAudioDataChanged();
 		}
 	}
 	return { success: true, settings: result.settings };
@@ -316,16 +334,19 @@ async function applyCommandToTab(command, tab, targetFrameIds = null) {
 const CONTENT_ACTIONS = new Set(['getPowerState', 'getSiteProfile', 'getGlobalSettings', 'getSiteExceptionStatus', 'updateBadge']);
 const POPUP_ACTIONS = new Set([
 	'applyPopupAudio',
-	'getPowerState', 'setPowerState', 'resetAudio', 'getSiteProfile', 'saveSiteProfile', 'removeSiteProfile',
+	'getPowerState', 'setPowerState', 'togglePower', 'resetAudio', 'getSiteProfile', 'saveSiteProfile', 'removeSiteProfile',
 	'recoverMediaPlayback',
 	'getNamedProfiles', 'saveNamedProfile', 'removeNamedProfile',
 	'getGlobalSettings', 'getSiteExceptionStatus', 'addSiteException', 'removeSiteException'
 ]);
 const OPTIONS_ACTIONS = new Set([
-	'getGlobalSettings', 'saveGlobalSettings', 'listSiteExceptions',
+	'editSiteProfile', 'deleteSiteProfile',
+	'getGlobalSettings', 'saveGlobalSettings', 'listSiteExceptions', 'listSiteProfiles',
 	'removeSiteExceptionByKey', 'clearSiteExceptions', 'clearAudioData'
 ]);
 const ACTION_FIELDS = {
+	editSiteProfile: ['siteKey', 'updatedAt', 'settings'],
+	deleteSiteProfile: ['siteKey', 'updatedAt'],
 	applyPopupAudio: ['settings', 'frameIds'],
 	setPowerState: ['enabled'],
 	resetAudio: ['frameIds'], saveSiteProfile: ['settings'],
@@ -334,6 +355,7 @@ const ACTION_FIELDS = {
 	removeSiteExceptionByKey: ['siteKey']
 };
 const AUDIO_MUTATIONS = new Set([
+	'editSiteProfile', 'deleteSiteProfile',
 	'saveSiteProfile', 'removeSiteProfile', 'saveNamedProfile', 'removeNamedProfile',
 	'saveGlobalSettings', 'addSiteException', 'removeSiteException',
 	'removeSiteExceptionByKey', 'clearSiteExceptions', 'clearAudioData'
@@ -341,6 +363,27 @@ const AUDIO_MUTATIONS = new Set([
 
 async function notifyAudioDataChanged() {
 	await browser.runtime.sendMessage({ action: 'audioDataChanged' }).catch(() => {});
+}
+
+async function refreshSiteTabs(storageArea, siteKey) {
+	// Even while off, stage edits for the next activation without processing audio.
+	const paused = !(await getPowerState()).enabled;
+	const tabs = (await browser.tabs.query({})).filter(tab => validId(tab.id)
+		&& !tab.incognito && normalizeSiteKey(tab.url) === siteKey);
+	const results = await Promise.all(tabs.map(async tab => {
+		const status = await effectiveSiteStatus(storageArea, tab.id, tab.url, false);
+		if (!status.eligible || status.disabled) return 'paused';
+		if (tab.discarded) return 'reload';
+		const frames = await browser.webNavigation.getAllFrames({ tabId: tab.id }).catch(() => null);
+		if (!frames?.length) return 'reload';
+		// Each frame re-reads its actual top-level site's profile after navigation.
+		const replies = await Promise.all(frames.map(frame => browser.tabs.sendMessage(tab.id,
+			{ action: 'refreshSiteProfile', siteKey }, { frameId: frame.frameId }).catch(() => null)));
+		if (!replies.every(reply => reply?.success)) return 'reload';
+		return paused ? 'paused' : 'applied';
+	}));
+	return { paused: results.includes('paused'), reload: results.includes('reload'),
+		appliedTabs: results.filter(result => result === 'applied').length };
 }
 
 async function notifySiteAccessChanged(storageArea) {
@@ -393,6 +436,12 @@ function validMessage(message, kind) {
 		|| !message.profileId || message.profileId.length > 128)) return false;
 	if (message.action === 'removeSiteExceptionByKey' && (typeof message.siteKey !== 'string'
 		|| !message.siteKey || message.siteKey.length > 512)) return false;
+	if (message.action === 'editSiteProfile' || message.action === 'deleteSiteProfile') {
+		if (typeof message.siteKey !== 'string' || !message.siteKey || message.siteKey.length > 512
+			|| !validId(message.updatedAt)) return false;
+		if (message.action === 'editSiteProfile' && !Object.keys(globalThis.SoundAdjusterPopupState.DEFAULT_SETTINGS)
+			.every(key => Object.hasOwn(message.settings, key))) return false;
+	}
 	return true;
 }
 
@@ -430,14 +479,12 @@ async function dispatchRequest(message, sender, kind, audioEpoch) {
 	if (['removeSiteProfile', 'addSiteException', 'resetAudio'].includes(message.action)) {
 		invalidateSiteAudio(context.url, context.incognito);
 	}
-	if (message.action === 'setPowerState' || message.action === 'clearAudioData' && !context.incognito) popupAudioEpoch += 1;
+	if (message.action === 'clearAudioData' && !context.incognito) popupAudioEpoch += 1;
 	switch (message.action) {
 		case 'applyPopupAudio':
 			return applyPopupAudio(message, context, storageArea, audioEpoch);
 		case 'getPowerState':
 			return getPowerState();
-		case 'setPowerState':
-			return setPowerState(message.enabled);
 		case 'recoverMediaPlayback': {
 			const tabId = context.tab.id;
 			const previous = playbackRecoveryTabs.get(tabId);
@@ -498,6 +545,18 @@ async function dispatchRequest(message, sender, kind, audioEpoch) {
 		case 'removeSiteException':
 			playbackRecoveryTabs.delete(context.tab.id);
 			return removeSiteException(storageArea, context.url, context.incognito);
+		case 'editSiteProfile':
+		case 'deleteSiteProfile': {
+			const result = await changeExistingSite(storageArea, message.siteKey, message.updatedAt,
+				message.action === 'deleteSiteProfile' ? null : message.settings, context.incognito);
+			if (!result.success) return result;
+			invalidateSiteKey(message.siteKey, false);
+			if (!result.profile) return result;
+			const live = await refreshSiteTabs(storageArea, message.siteKey).catch(() => ({ reload: true }));
+			return { ...result, ...live };
+		}
+		case 'listSiteProfiles':
+			return listSiteProfiles(storageArea, context.incognito);
 		case 'listSiteExceptions':
 			return listSiteExceptions(storageArea);
 		case 'removeSiteExceptionByKey':
@@ -529,6 +588,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
 	const actions = kind === 'popup' ? POPUP_ACTIONS : kind === 'options' ? OPTIONS_ACTIONS : CONTENT_ACTIONS;
 	if (!actions.has(message.action)) return undefined;
 	if (!validMessage(message, kind)) return invalidRequest();
+	if (message.action === 'togglePower' || message.action === 'setPowerState') {
+		return queuePowerChange(message, sender);
+	}
 	if (message.action === 'applyPopupAudio') {
 		if (!Array.isArray(message.frameIds) || !message.frameIds.length) return invalidRequest();
 		return queuePopupAudio(message, sender, kind);
@@ -545,7 +607,10 @@ browser.runtime.onMessage.addListener((message, sender) => {
 });
 
 browser.commands.onCommand.addListener((command, tab) => {
-	applyCommandToTab(command, tab).catch(error => {
+	const operation = command === 'toggle-power'
+		? queuePowerChange({ action: 'togglePower' })
+		: applyCommandToTab(command, tab);
+	return operation.catch(error => {
 		console.warn('Unable to apply the Sound Adjuster shortcut:', error);
 	});
 });

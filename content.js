@@ -17,6 +17,9 @@ const BASIC_MODE_HOSTS = ['tiktok.com'];
 const registeredMediaElements = new WeakSet();
 const mediaIds = new WeakMap();
 const activeMediaElements = new Map();
+// Removed players can still produce samples. Keep power controls working
+// without exposing these players in the popup or accepting stale commands.
+const detachedPlayingMedia = new Set();
 const MAX_TRACKED_MEDIA_ELEMENTS = 128;
 const MAX_SCANNED_MEDIA_ELEMENTS = 128;
 const PAUSED_GRAPH_RELEASE_DELAY_MS = 1000;
@@ -44,6 +47,8 @@ let userSettingsChanged = false;
 let initialRetryTimer = null;
 let initialRetryCount = 0;
 let shadowDiscoveryTimer = null;
+let lastShadowGestureScan = -Infinity;
+const SHADOW_GESTURE_INTERVAL_MS = 100;
 let siteStatusRevision = 0;
 let pageActive = true;
 
@@ -54,10 +59,17 @@ function scheduleShadowDiscovery(delay = 1000) {
 		return;
 	}
 	if (shadowDiscoveryTimer !== null && delay > 0) return;
+	// Keep the first interaction responsive. A burst of keys shares one
+	// trailing scan, without postponing it until typing stops.
+	const gesture = delay === 0;
+	const wait = gesture
+		? Math.max(0, SHADOW_GESTURE_INTERVAL_MS - (performance.now() - lastShadowGestureScan))
+		: delay;
 	clearTimeout(shadowDiscoveryTimer);
 	shadowDiscoveryTimer = setTimeout(() => {
 		shadowDiscoveryTimer = null;
 		if (!hasUserSettings || frameDisabled) return;
+		if (gesture) lastShadowGestureScan = performance.now();
 		// Attaching a shadow root does not notify the surrounding document's
 		// observer. Discover new roots without reapplying existing graphs.
 		const roots = [];
@@ -67,8 +79,9 @@ function scheduleShadowDiscovery(delay = 1000) {
 			for (const el of elements) registerMediaElement(el);
 			notifyMediaChanged();
 		}
+		// Late shadow players can start without another user gesture.
 		scheduleShadowDiscovery();
-	}, delay);
+	}, wait);
 }
 
 function scheduleInitialStateRetry() {
@@ -91,7 +104,7 @@ function scheduleInitialStateRetry() {
 // Read only by the extension's isolated-world probe after a failed delivery.
 // A loaded script or a media tag alone is not evidence of unapplied audio.
 globalThis.soundAdjusterPowerNeedsSync = (enabled, revision) => {
-	const graphs = [...activeMediaElements.values()].filter(el => (el.xSoundFixerGain || el.xSoundFixerIdleOutput) && el.xSoundFixerContext);
+	const graphs = [...activeMediaElements.values(), ...detachedPlayingMedia].filter(el => (el.xSoundFixerGain || el.xSoundFixerIdleOutput) && el.xSoundFixerContext);
 	if (!graphs.length) return false;
 	if (enabled) return !siteDisabled && (!powerEnabled || powerRevision < revision);
 	return graphs.some(el => el.xSoundFixerIdleOutput ? el.xSoundFixerIdleOutput.gain.value !== 1 : el.xSoundFixerGain.gain.value !== 1 || el.xSoundFixerPan.pan.value !== 0
@@ -563,6 +576,7 @@ function refreshDisabledState() {
 	for (const el of activeMediaElements.values()) {
 		media.push(setElementSiteDisabled(el, frameDisabled));
 	}
+	for (const el of detachedPlayingMedia) setElementSiteDisabled(el, frameDisabled);
 	notifyBadge(frameSettings, frameDisabled);
 	scheduleShadowDiscovery();
 	return { success: true, disabled: frameDisabled, media };
@@ -700,10 +714,17 @@ function resolveMediaElement(id) {
 
 function releaseMediaElement(el) {
   activeMediaElements.delete(getMediaId(el));
+  // A feed can detach the old player before pausing it. Reconnecting the
+  // source directly here would jump to unity gain during that overlap.
+  if (el.isConnected === false && el.xSoundFixerGain && isMediaPlaying(el)) {
+    detachedPlayingMedia.add(el);
+    return;
+  }
   releaseAudioGraph(el, false);
 }
 
 function releaseAudioGraph(el, keepIdleGuard = true) {
+  detachedPlayingMedia.delete(el);
   clearTimeout(el.xSoundFixerRestoreTimer);
   clearTimeout(el.xSoundFixerPauseTimer);
   el.xSoundFixerPauseTimer = null;
@@ -807,9 +828,10 @@ function registerMediaElement(el) {
     el.xSoundFixerPauseTimer = null;
   }
   if (!assignMediaId(el)) return;
+  const reattached = detachedPlayingMedia.delete(el);
 	el.xSoundFixerDisabled = frameDisabled;
   if (registeredMediaElements.has(el)) {
-    if (hasUserSettings && !frameDisabled && !el.xSoundFixerGain) {
+    if (hasUserSettings && !frameDisabled && (reattached || !el.xSoundFixerGain)) {
       applySettingsToElement(el, frameSettings);
     }
     return;
@@ -973,6 +995,14 @@ async function handleMessage(message) {
       case 'applySettings':
         return applySettings(message.elid, message.settings);
 
+      case 'refreshSiteProfile': {
+        if (siteDisabled || !powerStateKnown) return { success: false };
+        const saved = await browser.runtime.sendMessage({ action: 'getSiteProfile' });
+        if (siteDisabled || !powerStateKnown || !saved?.remembered || saved.siteKey !== message.siteKey
+          || !saved.profile?.settings) return { success: false };
+        const result = applyFrameSettings(saved.profile.settings);
+        return { success: result.success };
+      }
       case 'applyFrameSettings':
         return applyFrameSettings(message.settings);
 

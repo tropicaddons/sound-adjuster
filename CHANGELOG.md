@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.7.0 — 2027-01-01
+
+- Added a keyboard shortcut to turn Sound Adjuster on or off across all tabs. It has no default keys: choose **Edit shortcuts** in Settings to assign your own.
+- Added a **Remembered sites** list in Settings. Search your saved sites, review their audio settings, and edit or delete them.
+- Improved Remember so the final audio settings are saved when you use shortcuts in quick succession.
+- Pan now tells you when Mono is on. Mono plays the same sound on both sides, so Pan is unavailable until you turn Mono off. Your Pan value is kept.
+- Prevented volume jumps when a site removes a player that is still playing.
+- Made keyboard and mouse input lighter on pages with complex players.
+
+Reload existing media tabs after updating.
+
 ## 2.6.0 — 2026-10-16
 
 - Added a power button to turn audio adjustments on or off across all tabs while keeping your settings. Your last choice is remembered, and the button can be hidden in Settings.
